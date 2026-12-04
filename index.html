@@ -199,6 +199,14 @@ button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .wi b{font-size:14px;line-height:1.3}.wi small{font-size:13px;color:var(--mut);line-height:1.3}
 .lb{position:fixed;inset:0;z-index:6;background:rgba(18,18,22,.94);color:#f2f0ec;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
 .lbw{flex:1;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center;padding:10px}
+.lbw{position:relative}
+.lbl{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;pointer-events:none}
+.lbl[hidden]{display:none}
+.lbl .bar{width:min(240px,60vw);height:6px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
+.lbl .bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#8fb3ff,#ffd88a);transition:width .15s}
+.lbl.ind .bar i{width:35%!important;animation:lbslide 1.1s ease-in-out infinite}
+@keyframes lbslide{0%{transform:translateX(-100%)}100%{transform:translateX(290%)}}
+.lbl small{font-size:13px;color:#c9c6c0}
 .lbw img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;background:#fff;cursor:zoom-in}
 .lbw img.z{max-width:none;max-height:none;width:180%;cursor:zoom-out}
 .lbi{padding:10px 14px 14px;display:grid;gap:8px;max-width:900px;width:100%;margin:0 auto}
@@ -212,7 +220,7 @@ button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 </style>
 <aside class="pn" id="pn" hidden aria-label="分區清單"><header><button id="pnb" hidden>‹ 全部</button><h2 id="pnt">分區清單</h2><button class="x" id="pnx" aria-label="關閉">×</button></header><div class="pnb" id="pnc"></div></aside>
 <div class="lb" id="lb" hidden role="dialog" aria-label="作品大圖">
-  <div class="lbw"><img id="lbi" alt=""></div>
+  <div class="lbw"><img id="lbi" alt=""><div class="lbl" id="lbl" hidden><div class="bar"><i id="lbbar"></i></div><small id="lbpct">讀取中…</small></div></div>
   <div class="lbi"><h2 id="lbt"></h2><p id="lbd"></p><p class="m" id="lbm"></p>
     <div class="lbb"><button id="lbp">‹ 上一幅</button><button id="lbn">下一幅 ›</button><button id="lbf">在展場中找到</button><button id="lbx">關閉</button></div></div>
 </div>
@@ -699,13 +707,27 @@ vol.oninput=()=>BGM.setVol(+vol.value);
 /* ---------- 大圖檢視 ---------- */
 let lbList=[],lbK=0;const lb=$('lb'),lbi=$('lbi');
 function openLB(list,k){lbList=list;lbK=k;showLB();lb.hidden=false}
-/* 大圖：每 4 幅拼成一張（減少檔案數，方便上傳 GitHub），打開時裁出需要的那一幅 */
-const FULLC=1400,packCache=new Map(),fullCache=new Map();
-const loadPack=n=>{if(!packCache.has(n))packCache.set(n,new Promise((ok,no)=>{const im=new Image();im.onload=()=>ok(im);im.onerror=no;im.src='pack/p'+String(n).padStart(2,'0')+'.jpg'}));return packCache.get(n)};
-function fullURL(w){if(fullCache.has(w.p))return fullCache.get(w.p);
-  const pr=loadPack(w.fb).then(im=>new Promise(ok=>{const c=document.createElement('canvas');c.width=w.w;c.height=w.h;c.getContext('2d').drawImage(im,(w.fc%2)*FULLC,Math.floor(w.fc/2)*FULLC,w.w,w.h,0,0,w.w,w.h);
-    c.toBlob(b=>ok(URL.createObjectURL(b)),'image/jpeg',.92)}));fullCache.set(w.p,pr);return pr}
-function showLB(){const w=lbList[lbK];lbi.classList.remove('z');lbi.removeAttribute('src');fullURL(w).then(u=>{if(lbList[lbK]===w)lbi.src=u});lbi.alt=w.t;
+/* 大圖：每 4 幅拼成一張（減少檔案數，方便上傳 GitHub），打開時裁出需要的那一幅。
+   第一次讀取時顯示讀取條；讀過的大圖留在記憶體裡，再看就直接出現 */
+const FULLC=1400,packCache=new Map(),fullCache=new Map(),fullReady=new Map();
+function loadPack(n,onProg){if(packCache.has(n))return packCache.get(n);const url='pack/p'+String(n).padStart(2,'0')+'.jpg';
+  const viaImg=()=>new Promise((ok,no)=>{const im=new Image();im.onload=()=>ok(im);im.onerror=no;im.src=url});
+  const pr=(async()=>{try{const r=await fetch(url);if(!r.ok||!r.body)throw 0;const len=+r.headers.get('content-length')||0,rd=r.body.getReader(),parts=[];let got=0;
+      for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;onProg&&onProg(len?got/len:-1)}
+      const u=URL.createObjectURL(new Blob(parts,{type:'image/jpeg'}));const im=await new Promise((ok,no)=>{const m=new Image();m.onload=()=>ok(m);m.onerror=no;m.src=u});return im}
+    catch(e){onProg&&onProg(-1);return viaImg()}})();
+  pr.catch(()=>packCache.delete(n));packCache.set(n,pr);return pr}
+function fullURL(w,onProg){if(fullCache.has(w.p))return fullCache.get(w.p);
+  const pr=loadPack(w.fb,onProg).then(im=>new Promise(ok=>{const c=document.createElement('canvas');c.width=w.w;c.height=w.h;c.getContext('2d').drawImage(im,(w.fc%2)*FULLC,Math.floor(w.fc/2)*FULLC,w.w,w.h,0,0,w.w,w.h);
+    c.toBlob(b=>{const u=URL.createObjectURL(b);fullReady.set(w.p,u);ok(u)},'image/jpeg',.92)}));
+  pr.catch(()=>fullCache.delete(w.p));fullCache.set(w.p,pr);return pr}
+const lbl=$('lbl'),lbbar=$('lbbar'),lbpct=$('lbpct');
+function setProg(f){if(f<0){lbl.classList.add('ind');lbpct.textContent='讀取中…'}else{lbl.classList.remove('ind');const p=Math.min(100,Math.round(f*100));lbbar.style.width=p+'%';lbpct.textContent='讀取中… '+p+'%'}}
+function showLB(){const w=lbList[lbK];lbi.classList.remove('z');if(fullReady.has(w.p)){lbl.hidden=true;lbi.style.visibility='';lbi.src=fullReady.get(w.p)}
+  else{lbi.style.visibility='hidden';lbl.hidden=false;setProg(0);
+    fullURL(w,f=>{if(lbList[lbK]===w)setProg(f)}).then(u=>{if(lbList[lbK]!==w)return;lbi.onload=()=>{lbi.onload=null;lbi.style.visibility='';lbl.hidden=true};lbi.src=u})
+      .catch(()=>{if(lbList[lbK]===w){lbl.classList.remove('ind');lbpct.textContent='這幅畫暫時讀不到，請檢查網路後再試一次'}})}
+  [lbList[lbK+1],lbList[lbK-1]].forEach(n=>{if(n&&!fullCache.has(n.p))setTimeout(()=>fullURL(n),600)}); // 先幫前後兩幅預先讀取lbi.alt=w.t;
   $('lbt').textContent=w.t;$('lbd').textContent=w.d;$('lbm').textContent=w.f+'｜'+roomName(w.room)+'｜'+(lbK+1)+' / '+lbList.length;
   $('lbp').disabled=lbK===0;$('lbn').disabled=lbK===lbList.length-1}
 $('lbp').onclick=()=>{if(lbK>0){lbK--;showLB()}};$('lbn').onclick=()=>{if(lbK<lbList.length-1){lbK++;showLB()}};
